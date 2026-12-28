@@ -1,0 +1,7 @@
+{
+  "code": "K7QM-3XPD",
+  "pollToken": "example-poll-token-0123456789",
+  "verifyUrl": "https://alerts.example/pair",
+  "expiresInS": 600,
+  "pollIntervalS": 3
+}

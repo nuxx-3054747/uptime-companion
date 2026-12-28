@@ -1,0 +1,30 @@
+{
+  "run": "0f8fad5bd9cb469fa165708672895",
+  "seq": 7,
+  "appVersion": "0.1.0",
+  "gameVersion": "0.2.1",
+  "state": "running",
+  "world": {
+    "gameTimeS": 28600000,
+    "generation": 1,
+    "site": "Campus",
+    "cash": 89170658.37,
+    "reputation": 1,
+    "customers": 1278
+  },
+  "incidents": {
+    "complete": true,
+    "open": [
+      {
+        "id": 56,
+        "kind": "ModuleFailed",
+        "band": "annoying",
+        "startedS": 6148800,
+        "message": "25G SFP28 Module died inside az3-pod1-6-srv-253",
+        "customers": 21,
+        "revenuePerHour": 0
+      }
+    ]
+  },
+  "closing": false
+}

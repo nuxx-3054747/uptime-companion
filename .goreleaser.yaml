@@ -1,0 +1,76 @@
+# Builds every release of the companion. Runs in GitHub Actions on the public repository
+# (nuxx-3054747/uptime-companion) when a tag vX.Y.Z is pushed; see .github/workflows/release.yml.
+# Try it locally with: goreleaser release --snapshot --clean
+version: 2
+
+project_name: uptime-companion
+
+before:
+  hooks:
+    - go mod tidy -diff
+    - go test ./...
+
+builds:
+  - binary: uptime-companion
+    env:
+      # Pure Go everywhere: the keychain is reached through system tools or pure-Go libraries.
+      - CGO_ENABLED=0
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  # No version in the name, so .../releases/latest/download/<name> always works for the installers.
+  - name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+changelog:
+  use: github
+  sort: asc
+
+release:
+  github:
+    owner: nuxx-3054747
+    name: uptime-companion
+  # The installers are attached too, so the ones a player runs are fixed to this release.
+  extra_files:
+    - glob: ./install.sh
+    - glob: ./install.ps1
+
+homebrew_casks:
+  - name: uptime-companion
+    binaries: [uptime-companion]
+    directory: Casks
+    homepage: https://github.com/nuxx-3054747/uptime-companion
+    description: Sends incidents from your game of Uptime to the alert service
+    license: GPL-3.0-only
+    repository:
+      owner: nuxx-3054747
+      name: homebrew-tap
+      token: "{{ .Env.TAP_GITHUB_TOKEN }}"
+    commit_author:
+      name: uptime-companion-release
+      email: 221886687+nuxx-3054747@users.noreply.github.com
+    # Prereleases (v1.2.3-rc.1) don't reach brew users.
+    skip_upload: auto
+    hooks:
+      post:
+        # The binary isn't signed by Apple. Homebrew downloads it without a browser, but casks
+        # still mark it as quarantined, and macOS would then refuse to run it.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/uptime-companion"]
+          end
