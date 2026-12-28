@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -261,7 +262,8 @@ func TestTokenStore(t *testing.T) {
 		if inFile != (err == nil) {
 			t.Errorf("file exists: %v", err == nil)
 		}
-		if inFile && info.Mode().Perm() != 0o600 {
+		// Windows has no mode bits: the file is kept private by the profile folder it is in.
+		if inFile && runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 			t.Errorf("file mode %v", info.Mode())
 		}
 		s.Clear()
