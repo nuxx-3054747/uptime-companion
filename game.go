@@ -15,27 +15,46 @@ import (
 
 // States the service knows. They match GameState in packages/protocol.
 const (
+	// stateRunning means a save is loaded and game time is passing.
 	stateRunning = "running"
-	statePaused  = "paused"
+	// statePaused means a save is loaded and the game is paused.
+	statePaused = "paused"
+	// stateNoWorld means the game is open, but no save is loaded.
 	stateNoWorld = "no_world"
+	// stateStopped means the game isn't open.
 	stateStopped = "stopped"
+)
+
+const (
+	// gameRequestTimeout is how long the game has to answer one request.
+	gameRequestTimeout = 4 * time.Second
+
+	// maxGameResponseBytes is the most that is read of one answer from the game: 8 MiB.
+	maxGameResponseBytes = 8 * 1024 * 1024
 )
 
 // World is the part of the game that is sent. It matches World in packages/protocol.
 type World struct {
-	GameTimeS  int64   `json:"gameTimeS"`
-	Generation int     `json:"generation"`
-	Site       string  `json:"site"`
+	// GameTimeS is how much time has passed inside the game, in seconds.
+	GameTimeS int64 `json:"gameTimeS"`
+	// Generation counts the saves loaded during this run of the companion. The Watcher sets it.
+	Generation int `json:"generation"`
+	// Site is the name of the site the player is looking at.
+	Site string `json:"site"`
+	// Cash is the player's money, in dollars.
 	Cash       float64 `json:"cash"`
 	Reputation float64 `json:"reputation"`
-	Customers  int     `json:"customers"`
+	// Customers is the number of active customers.
+	Customers int `json:"customers"`
 }
 
 // Reading is what one look at the game found.
 type Reading struct {
+	// State is one of the state constants above.
 	State string
+	// World is nil when no save is loaded.
 	World *World
-	// Nil when there is no world or they couldn't be read.
+	// Incidents is nil when there is no world or they couldn't be read.
 	Incidents *Incidents
 }
 
@@ -44,52 +63,58 @@ var errBusy = errors.New("the game didn't answer in time")
 
 // Game reads the game's local API. It only ever sends GET requests.
 type Game struct {
-	base string
+	base string // the address of the API, without a slash at the end
 	http *http.Client
 }
 
 func newGame(base string) *Game {
-	return &Game{base: strings.TrimRight(base, "/"), http: &http.Client{Timeout: 4 * time.Second}}
+	return &Game{
+		base: strings.TrimRight(base, "/"),
+		http: &http.Client{Timeout: gameRequestTimeout},
+	}
 }
 
-const maxGameResponse = 8 << 20
-
+// get returns the body of the game's answer. Any status other than 200 is an error.
 func (g *Game) get(ctx context.Context, path string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.base+path, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, g.base+path, nil)
 	if err != nil {
 		return nil, err
 	}
-	res, err := g.http.Do(req)
+
+	response, err := g.http.Do(request)
 	if err != nil {
 		return nil, err
 	}
-	defer res.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxGameResponse))
+	defer response.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxGameResponseBytes))
 	if err != nil {
 		return nil, err
 	}
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s answered %d", path, res.StatusCode)
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s answered %d", path, response.StatusCode)
 	}
 	return body, nil
 }
 
-func (g *Game) getJSON(ctx context.Context, path string, into any) error {
+// getJSON decodes the game's answer into the value that destination points to.
+func (g *Game) getJSON(ctx context.Context, path string, destination any) error {
 	body, err := g.get(ctx, path)
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(body, into)
+	return json.Unmarshal(body, destination)
 }
 
 // Read looks at the game once. A refused connection means the game isn't running; any other
 // failure is errBusy.
 func (g *Game) Read(ctx context.Context) (Reading, error) {
+	// First, is the game open, and is a save loaded?
 	var health struct {
 		WorldReady bool `json:"world_ready"`
 	}
 	if err := g.getJSON(ctx, "/health", &health); err != nil {
-		if isRefused(err) {
+		if isConnectionRefused(err) {
 			return Reading{State: stateStopped}, nil
 		}
 		return Reading{}, errBusy
@@ -97,6 +122,8 @@ func (g *Game) Read(ctx context.Context) (Reading, error) {
 	if !health.WorldReady {
 		return Reading{State: stateNoWorld}, nil
 	}
+
+	// A save is loaded, so read the figures for it.
 	var world struct {
 		Meta struct {
 			SimTimeNs int64 `json:"sim_time_ns"`
@@ -111,6 +138,8 @@ func (g *Game) Read(ctx context.Context) (Reading, error) {
 	if err := g.getJSON(ctx, "/api/v1/world", &world); err != nil {
 		return Reading{}, errBusy
 	}
+
+	// Whether the game is paused is only in the snapshot, so ask for just that section of it.
 	var pause struct {
 		Snapshot struct {
 			Paused bool `json:"paused"`
@@ -123,35 +152,48 @@ func (g *Game) Read(ctx context.Context) (Reading, error) {
 	if pause.Snapshot.Paused {
 		state = statePaused
 	}
-	// The rest is worth reporting even when this fails.
+
+	// The error is ignored on purpose: the rest is worth reporting even when this fails.
 	incidents, _ := g.Incidents(ctx)
-	return Reading{State: state, Incidents: incidents, World: &World{
-		// Seconds, because nanoseconds stop fitting a JavaScript number at about game day 104.
-		GameTimeS:  max(0, world.Meta.SimTimeNs/int64(time.Second)),
-		Site:       world.Topbar.Site,
-		Cash:       world.Topbar.Cash,
-		Reputation: world.Topbar.Reputation,
-		Customers:  max(0, world.Topbar.Customers),
-	}}, nil
+
+	return Reading{
+		State:     state,
+		Incidents: incidents,
+		World: &World{
+			// Seconds, because nanoseconds stop fitting a JavaScript number at about game day 104.
+			GameTimeS:  max(0, world.Meta.SimTimeNs/int64(time.Second)),
+			Site:       world.Topbar.Site,
+			Cash:       world.Topbar.Cash,
+			Reputation: world.Topbar.Reputation,
+			Customers:  max(0, world.Topbar.Customers),
+		},
+	}, nil
 }
 
-var versionLabel = regexp.MustCompile(`(?m)^uptime_build_info\{[^}]*version="([^"]{1,32})"`)
+// gameVersionPattern finds the game's version in its Prometheus metrics, in a line such as
+//
+//	uptime_build_info{site="a",version="0.2.1"} 1
+var gameVersionPattern = regexp.MustCompile(`(?m)^uptime_build_info\{[^}]*version="([^"]{1,32})"`)
 
 // Version returns the game's version, or "" when it can't be read.
 func (g *Game) Version(ctx context.Context) string {
-	body, err := g.get(ctx, "/metrics")
+	metrics, err := g.get(ctx, "/metrics")
 	if err != nil {
 		return ""
 	}
-	if m := versionLabel.FindSubmatch(body); m != nil {
-		return string(m[1])
+
+	match := gameVersionPattern.FindSubmatch(metrics)
+	if match == nil {
+		return ""
 	}
-	return ""
+	// match[0] is the whole line. match[1] is the part in parentheses: the version itself.
+	return string(match[1])
 }
 
-// wsaConnRefused is Windows' own number for a refused connection.
-const wsaConnRefused = syscall.Errno(10061)
+// windowsConnectionRefused is Windows' own number for a refused connection (WSAECONNREFUSED).
+const windowsConnectionRefused = syscall.Errno(10061)
 
-func isRefused(err error) bool {
-	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, wsaConnRefused)
+// isConnectionRefused reports whether nothing was listening at the address.
+func isConnectionRefused(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, windowsConnectionRefused)
 }
